@@ -78,19 +78,36 @@ class ITGlueClient:
         return str(export_id)
 
     def get_latest_matching_export(self) -> str:
-        """Return the ID of the newest existing export for the configured organization."""
+        """Return the ID of the newest existing export made with this client's settings.
+
+        IT Glue answers 422 even when the available export has other settings (e.g. a ZIP password),
+        so reusing it blindly can hand back an archive this caller cannot verify.
+        """
         url = f"{self.config.api_endpoint}/exports"
         response = requests.get(url, headers=self.headers, timeout=30)
         response.raise_for_status()
 
+        wanted = {
+            "encrypted-status": bool(self.config.zip_password),
+            "include-passwords": bool(self.config.include_passwords),
+            "include-logs": bool(self.config.include_logs),
+        }
+        exports = response.json().get("data", [])
         matching = []
-        for export in response.json().get("data", []):
+        for export in exports:
             attrs = export.get("attributes", {})
             org_id = attrs.get("organization-id") or attrs.get("organization_id")
-            if org_id == self.config.org_id:
+            if org_id == self.config.org_id and all(bool(attrs.get(k)) == v for k, v in wanted.items()):
                 matching.append(export)
         if not matching:
-            raise ValueError("No matching exports found despite 422 error.")
+            blocking = ", ".join(
+                f"{e.get('id')} (encrypted-status={bool(e.get('attributes', {}).get('encrypted-status'))})"
+                for e in exports
+            )
+            raise ValueError(
+                f"IT Glue refused a new export (422) and no available export has this run's settings {wanted}. "
+                f"Available: {blocking or 'none'}. Wait for it to expire or remove it in IT Glue."
+            )
 
         def sort_key(exp):
             attrs = exp.get("attributes", {})

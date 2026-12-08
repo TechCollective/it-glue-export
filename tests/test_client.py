@@ -33,6 +33,34 @@ def test_trigger_422_reuses_latest_matching_export(config):
         assert ITGlueClient(config).trigger_export() == "2"
 
 
+# Attributes as IT Glue returned them for a run_backup.sh export (ZIP password, passwords included).
+_SCRIPT_EXPORT = {"id": "1269176", "attributes": {
+    "created-at": "2026-12-08T14:39:51.000Z", "organization-id": None,
+    "encrypted-status": True, "include-passwords": True, "include-logs": False,
+}}
+
+
+def test_trigger_422_skips_an_export_made_with_other_settings(config):
+    conflict = _response(422, {"errors": [{"detail": "An export is already available"}]})
+    plain = {"id": "1269000", "attributes": {
+        "created-at": "2026-12-07T10:00:00.000Z", "organization-id": None,
+        "encrypted-status": False, "include-passwords": False, "include-logs": False,
+    }}
+    listing = _response(200, {"data": [_SCRIPT_EXPORT, plain]})
+    with patch("itglue_export.client.requests.post", return_value=conflict), \
+         patch("itglue_export.client.requests.get", return_value=listing):
+        assert ITGlueClient(config).trigger_export() == "1269000"
+
+
+def test_trigger_422_names_the_blocking_export_when_none_match(config):
+    conflict = _response(422, {"errors": [{"detail": "An export is already available"}]})
+    listing = _response(200, {"data": [_SCRIPT_EXPORT]})
+    with patch("itglue_export.client.requests.post", return_value=conflict), \
+         patch("itglue_export.client.requests.get", return_value=listing):
+        with pytest.raises(ValueError, match=r"1269176.*encrypted-status=True"):
+            ITGlueClient(config).trigger_export()
+
+
 def test_poll_times_out(config):
     clock = iter(range(0, 10_000, 100))
     with patch("itglue_export.client.requests.get", return_value=_response(200, {"data": {"attributes": {}}})), \
